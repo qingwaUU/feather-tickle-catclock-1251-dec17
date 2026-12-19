@@ -1,539 +1,442 @@
-#!/usr/bin/env python3
-"""Clear! — a hopeless alarm clock has given up on noise and gone
-full emergency medicine: it leans its whole body into two
-defibrillator paddles pressed on a sleeping orange cat's belly,
-bells shaking, lightning crackling, the cat's fur puffed up with
-static — and the cat sleeps on in total bliss, tongue out, paws
-curled, sleep bubbles drifting up. No text anywhere.
-
-Pure Python standard library only (math, os, random, struct, zlib):
-a small hand-written rasteriser draws the scene at 2048x2048, the
-image is box-downsampled to 1024x1024 for anti-aliasing, and the
-PNG is encoded by hand. Fully deterministic: every run writes
-identical bytes to /output/entry.png.
-"""
-
 import math
 import os
-import random
 import struct
 import zlib
 
-SS = 2                 # supersampling factor
-W = 1024               # final size
-S = W * SS             # render size
+W = 1024
+H = 1024
+buf = bytearray(W * H * 3)
 
-# ---------------------------------------------------------------- canvas
-
-
-class Canvas:
-    def __init__(self, size):
-        self.size = size
-        self.px = bytearray(size * size * 3)
-
-    def span(self, x0, x1, y, color, alpha=255):
-        """Fill a horizontal run [x0, x1] on row y (render coords)."""
-        if y < 0 or y >= self.size:
-            return
-        x0 = max(0, x0)
-        x1 = min(self.size - 1, x1)
-        if x1 < x0:
-            return
-        i = (y * self.size + x0) * 3
-        n = x1 - x0 + 1
-        if alpha >= 255:
-            self.px[i:i + n * 3] = bytes(color) * n
-        else:
-            tables = _blend_tables(color, alpha)
-            px = self.px
-            for ch in range(3):
-                seg = bytes(px[i + ch:i + n * 3:3])
-                px[i + ch:i + n * 3:3] = seg.translate(tables[ch])
-
-
-_TABLE_CACHE = {}
-
-
-def _blend_tables(color, alpha):
-    key = (color, alpha)
-    tables = _TABLE_CACHE.get(key)
-    if tables is None:
-        inv = 255 - alpha
-        tables = tuple(
-            bytes((c * alpha + v * inv) // 255 for v in range(256))
-            for c in color)
-        _TABLE_CACHE[key] = tables
-    return tables
+# Palette
+CREAM_WALL = (245, 232, 205)
+FLOOR = (196, 150, 105)
+FLOOR_DARK = (170, 126, 84)
+RUG = (170, 90, 80)
+RUG_IN = (205, 125, 105)
+DARK = (42, 38, 48)
+TEAL = (30, 90, 100)
+TEAL_LIGHT = (90, 180, 190)
+PALE = (220, 240, 240)
+RED_ORANGE = (238, 82, 42)
+GOLD = (245, 183, 49)
+GOLD_DARK = (214, 145, 28)
+CLOCK_FACE = (255, 250, 235)
+WIND = (205, 235, 245)
+WIND_WHITE = (250, 253, 255)
+GREY = (150, 165, 170)
+ORANGE = (240, 140, 45)
+ORANGE_DARK = (205, 102, 28)
+ORANGE_LIGHT = (252, 178, 92)
+CREAM = (255, 240, 215)
+PINK = (250, 150, 160)
+RED = (205, 55, 55)
+RED_DARK = (170, 38, 42)
+TEAL_CUSHION = (45, 145, 150)
+SWEAT = (110, 195, 240)
+WHITE = (255, 255, 255)
+BLACK = (30, 28, 36)
+PAPER = (255, 248, 220)
+LEAF = (120, 190, 110)
 
 
-def _scale(points):
-    return [(x * SS, y * SS) for x, y in points]
+def set_px(x, y, color):
+    if 0 <= x < W and 0 <= y < H:
+        i = (y * W + x) * 3
+        buf[i] = color[0]
+        buf[i + 1] = color[1]
+        buf[i + 2] = color[2]
 
 
-def poly(cv, points, color, alpha=255):
-    """Scanline polygon fill; points in 1024-space."""
-    pts = _scale(points)
-    ys = [p[1] for p in pts]
-    y0 = max(0, int(math.floor(min(ys))))
-    y1 = min(cv.size - 1, int(math.ceil(max(ys))))
-    n = len(pts)
+def fill_rect(x0, y0, x1, y1, color):
+    x0 = max(0, int(x0)); x1 = min(W - 1, int(x1))
+    y0 = max(0, int(y0)); y1 = min(H - 1, int(y1))
     for y in range(y0, y1 + 1):
-        yc = y + 0.5
+        base = (y * W + x0) * 3
+        for x in range(x0, x1 + 1):
+            i = base + (x - x0) * 3
+            buf[i] = color[0]
+            buf[i + 1] = color[1]
+            buf[i + 2] = color[2]
+
+
+def fill_ellipse(cx, cy, rx, ry, color):
+    cx = float(cx); cy = float(cy); rx = float(rx); ry = float(ry)
+    y0 = max(0, int(cy - ry)); y1 = min(H - 1, int(cy + ry) + 1)
+    for y in range(y0, y1 + 1):
+        dy = (y - cy) / ry if ry else 0
+        if abs(dy) > 1:
+            continue
+        dx = rx * math.sqrt(max(0.0, 1.0 - dy * dy))
+        x0 = max(0, int(cx - dx)); x1 = min(W - 1, int(cx + dx) + 1)
+        for x in range(x0, x1 + 1):
+            set_px(x, y, color)
+
+
+def fill_circle(cx, cy, r, color):
+    fill_ellipse(cx, cy, r, r, color)
+
+
+def fill_polygon(points, color):
+    if len(points) < 3:
+        return
+    ys = [p[1] for p in points]
+    y0 = max(0, int(min(ys))); y1 = min(H - 1, int(max(ys)) + 1)
+    n = len(points)
+    for y in range(y0, y1 + 1):
         xs = []
         for i in range(n):
-            ax, ay = pts[i]
-            bx, by = pts[(i + 1) % n]
-            if (ay <= yc < by) or (by <= yc < ay):
-                xs.append(ax + (yc - ay) * (bx - ax) / (by - ay))
+            x1, y1p = points[i]
+            x2, y2p = points[(i + 1) % n]
+            if (y1p <= y < y2p) or (y2p <= y < y1p):
+                if y2p == y1p:
+                    continue
+                t = (y - y1p) / (y2p - y1p)
+                xs.append(x1 + t * (x2 - x1))
         xs.sort()
         for i in range(0, len(xs) - 1, 2):
-            cv.span(int(round(xs[i])), int(round(xs[i + 1])), y,
-                    color, alpha)
+            xa = max(0, int(xs[i])); xb = min(W - 1, int(xs[i + 1]) + 1)
+            for x in range(xa, xb + 1):
+                set_px(x, y, color)
 
 
-def ellipse_pts(cx, cy, rx, ry, rot=0.0, n=72):
-    pts = []
-    cr, sr = math.cos(rot), math.sin(rot)
-    for i in range(n):
-        t = 2 * math.pi * i / n
-        ex, ey = rx * math.cos(t), ry * math.sin(t)
-        pts.append((cx + ex * cr - ey * sr, cy + ex * sr + ey * cr))
-    return pts
+def triangle(p1, p2, p3, color):
+    fill_polygon([p1, p2, p3], color)
 
 
-def ellipse(cv, cx, cy, rx, ry, color, alpha=255, rot=0.0):
-    poly(cv, ellipse_pts(cx, cy, rx, ry, rot), color, alpha)
-
-
-def circle(cv, cx, cy, r, color, alpha=255):
-    ellipse(cv, cx, cy, r, r, color, alpha)
-
-
-def ring(cv, cx, cy, r, width, color, alpha=255,
-         a0=0.0, a1=2 * math.pi):
-    """Arc stroke: stamp small circles along the arc."""
-    steps = max(8, int(abs(a1 - a0) * r / max(2.0, width * 0.4)))
-    for i in range(steps + 1):
-        t = a0 + (a1 - a0) * i / steps
-        circle(cv, cx + r * math.cos(t), cy + r * math.sin(t),
-               width / 2, color, alpha)
-
-
-def line(cv, ax, ay, bx, by, width, color, alpha=255):
-    """Thick segment with round caps."""
-    dist = math.hypot(bx - ax, by - ay)
-    steps = max(1, int(dist / max(2.0, width * 0.35)))
+def thick_line(x1, y1, x2, y2, width, color):
+    dist = math.hypot(x2 - x1, y2 - y1)
+    steps = max(1, int(dist * 1.5))
+    r = width / 2.0
     for i in range(steps + 1):
         t = i / steps
-        circle(cv, ax + (bx - ax) * t, ay + (by - ay) * t,
-               width / 2, color, alpha)
+        fill_circle(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, r, color)
 
 
-def stroke(cv, points, width, color, alpha=255):
-    for i in range(len(points) - 1):
-        line(cv, points[i][0], points[i][1],
-             points[i + 1][0], points[i + 1][1], width, color, alpha)
+def arc(cx, cy, r, a0, a1, width, color):
+    span = a1 - a0
+    steps = max(8, int(abs(span) * r * 1.5))
+    for i in range(steps + 1):
+        a = a0 + span * i / steps
+        fill_circle(cx + r * math.cos(a), cy + r * math.sin(a), width / 2.0, color)
 
 
-def bezier(cv, p0, p1, p2, p3, width, color, alpha=255):
-    pts = []
-    for i in range(41):
-        t = i / 40
-        u = 1 - t
-        x = (u ** 3 * p0[0] + 3 * u * u * t * p1[0]
-             + 3 * u * t * t * p2[0] + t ** 3 * p3[0])
-        y = (u ** 3 * p0[1] + 3 * u * u * t * p1[1]
-             + 3 * u * t * t * p2[1] + t ** 3 * p3[1])
-        pts.append((x, y))
-    stroke(cv, pts, width, color, alpha)
+def ring(cx, cy, r, width, color):
+    arc(cx, cy, r, 0, math.tau, width, color)
 
 
-def rounded_rect_pts(x, y, w, h, r):
-    pts = []
-    for cx, cy, a0 in ((x + w - r, y + r, -math.pi / 2),
-                       (x + w - r, y + h - r, 0.0),
-                       (x + r, y + h - r, math.pi / 2),
-                       (x + r, y + r, math.pi)):
-        for i in range(13):
-            t = a0 + (math.pi / 2) * i / 12
-            pts.append((cx + r * math.cos(t), cy + r * math.sin(t)))
-    return pts
+def wavy_line(x0, x1, y_base, amp, wavelength, width, color, phase=0.0):
+    steps = max(10, int((x1 - x0) * 1.2))
+    for i in range(steps + 1):
+        t = i / steps
+        x = x0 + (x1 - x0) * t
+        taper = math.sin(math.pi * min(1.0, max(0.0, t))) ** 0.3
+        y = y_base + amp * taper * math.sin(phase + (x - x0) / wavelength * math.tau)
+        r = (width / 2.0) * (0.55 + 0.45 * taper)
+        fill_circle(x, y, r, color)
 
 
-def spiky_ellipse_pts(cx, cy, rx, ry, spikes, depth, phase=0.0):
-    """Ellipse outline with triangular fur spikes pointing outward."""
-    pts = []
-    for i in range(spikes * 2):
-        t = phase + math.pi * i / spikes
-        f = 1.0 + (depth if i % 2 == 0 else -depth * 0.35)
-        pts.append((cx + rx * f * math.cos(t),
-                    cy + ry * f * math.sin(t)))
-    return pts
+def rotated_ellipse(cx, cy, rx, ry, angle, color):
+    R = max(rx, ry)
+    ca = math.cos(-angle); sa = math.sin(-angle)
+    for y in range(max(0, int(cy - R)), min(H - 1, int(cy + R) + 1) + 1):
+        for x in range(max(0, int(cx - R)), min(W - 1, int(cx + R) + 1) + 1):
+            dx = x - cx; dy = y - cy
+            lx = dx * ca - dy * sa
+            ly = dx * sa + dy * ca
+            if (lx / rx) ** 2 + (ly / ry) ** 2 <= 1.0:
+                set_px(x, y, color)
 
 
-def bolt_pts(cx, cy, h, w, rot=0.0):
-    """Classic lightning-bolt polygon centred at (cx, cy)."""
-    raw = [(0.18, -0.5), (-0.32, 0.08), (-0.02, 0.08), (-0.18, 0.5),
-           (0.34, -0.10), (0.02, -0.10)]
-    cr, sr = math.cos(rot), math.sin(rot)
-    pts = []
-    for fx, fy in raw:
-        x, y = fx * w, fy * h
-        pts.append((cx + x * cr - y * sr, cy + x * sr + y * cr))
-    return pts
+def drop(cx, cy, size, color, tilt=0.6):
+    fill_circle(cx, cy, size, color)
+    tip_x = cx - size * 1.4 * math.cos(tilt)
+    tip_y = cy - size * 1.6 * math.sin(tilt) - size * 0.4
+    triangle((cx - size * 0.75, cy - size * 0.2),
+             (cx + size * 0.75, cy - size * 0.2),
+             (tip_x, tip_y), color)
+    fill_circle(cx - size * 0.3, cy - size * 0.3, size * 0.28, WHITE)
 
 
-def heart_pts(cx, cy, s):
-    pts = []
-    for i in range(49):
-        t = 2 * math.pi * i / 48
-        x = 16 * math.sin(t) ** 3
-        y = (13 * math.cos(t) - 5 * math.cos(2 * t)
-             - 2 * math.cos(3 * t) - math.cos(4 * t))
-        pts.append((cx + x * s / 16, cy - y * s / 16))
-    return pts
-
-
-def lerp(a, b, t):
-    return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))
-
-
-# ---------------------------------------------------------------- palette
-
-NIGHT_TOP = (16, 34, 64)
-NIGHT_BOT = (38, 74, 104)
-HALO = (255, 214, 150)
-MOON = (250, 232, 170)
-STAR = (220, 235, 255)
-MATTRESS = (86, 128, 168)
-MATTRESS_D = (62, 98, 136)
-BLANKET = (64, 160, 158)
-BLANKET_D = (44, 124, 124)
-PILLOW = (238, 240, 248)
-PILLOW_D = (198, 206, 226)
-CAT = (244, 146, 52)
-CAT_D = (214, 110, 34)
-CAT_DD = (176, 82, 26)
-CREAM = (255, 228, 190)
-PINK = (244, 140, 150)
-INK = (46, 30, 34)
-CLOCK_RED = (216, 54, 60)
-CLOCK_D = (168, 34, 44)
-FACE = (255, 246, 224)
-BRASS = (246, 190, 74)
-BRASS_D = (206, 148, 42)
-STEEL = (176, 188, 200)
-STEEL_D = (110, 124, 140)
-BOLT = (255, 214, 64)
-BOLT_D = (244, 164, 32)
-SWEAT = (140, 210, 250)
-BUBBLE = (190, 224, 252)
-SHADOW = (10, 22, 44)
-
-
-# ---------------------------------------------------------------- scene
-
-
-def draw_background(cv, rng):
-    for y in range(W):
-        t = y / (W - 1)
-        cv.span(0, S - 1, y * SS, lerp(NIGHT_TOP, NIGHT_BOT, t))
-        cv.span(0, S - 1, y * SS + 1, lerp(NIGHT_TOP, NIGHT_BOT, t))
-    # warm spotlight halo behind the pair (many faint steps, no bands)
-    for i in range(16):
-        r = 480 - i * 13
-        ellipse(cv, 520, 500, r, r * 0.82, HALO, 7)
-    # crescent moon, top right
-    circle(cv, 902, 118, 52, MOON)
-    circle(cv, 930, 100, 46, lerp(NIGHT_TOP, NIGHT_BOT, 0.08))
-    # stars
-    for _ in range(90):
-        x = rng.uniform(16, 1008)
-        y = rng.uniform(14, 430)
-        r = rng.uniform(1.6, 3.6)
-        circle(cv, x, y, r, STAR, rng.randint(90, 210))
-    for x, y in ((120, 90), (300, 60), (560, 110), (740, 70)):
-        line(cv, x - 11, y, x + 11, y, 4, STAR, 200)
-        line(cv, x, y - 11, x, y + 11, 4, STAR, 200)
-
-
-def draw_bed(cv):
-    # floor shadow + mattress block
-    ellipse(cv, 512, 952, 470, 46, SHADOW, 120)
-    poly(cv, rounded_rect_pts(36, 742, 952, 196, 44), MATTRESS)
-    poly(cv, rounded_rect_pts(36, 742, 952, 60, 44), MATTRESS_D)
-    ellipse(cv, 512, 748, 476, 40, lerp(MATTRESS, PILLOW, 0.25))
-    # blanket folded across the foot of the bed
-    poly(cv, [(36, 856), (988, 830), (988, 894), (36, 920)], BLANKET)
-    poly(cv, [(36, 856), (988, 830), (988, 852), (36, 878)], BLANKET_D)
-    for x in range(90, 980, 88):
-        line(cv, x, 862 - (x - 36) * 0.027, x + 34, 906 - (x - 36) * 0.027,
-             7, BLANKET_D, 130)
-    # pillow under the cat's head (right)
-    poly(cv, rounded_rect_pts(700, 646, 292, 128, 58), PILLOW_D)
-    poly(cv, rounded_rect_pts(692, 632, 292, 128, 58), PILLOW)
-    ellipse(cv, 838, 668, 118, 30, (255, 255, 255), 150)
-
-
-def draw_cat(cv):
-    # tail curling up at the left end of the body, tip twitching
-    bezier(cv, (408, 690), (300, 700), (252, 600), (300, 520),
-           46, CAT_D)
-    bezier(cv, (408, 690), (300, 700), (252, 600), (300, 520),
-           34, CAT)
-    circle(cv, 300, 516, 27, CREAM)
-    for t in (0.25, 0.5, 0.75):
-        x = 408 + (300 - 408) * t - 26 * math.sin(t * math.pi)
-        y = 690 + (520 - 690) * t
-        line(cv, x - 16, y - 8, x + 16, y + 8, 10, CAT_DD, 180)
-    # static-puffed fur silhouette behind body and head
-    poly(cv, spiky_ellipse_pts(612, 618, 252, 148, 46, 0.10, 0.2),
-         CAT_D)
-    poly(cv, spiky_ellipse_pts(806, 548, 150, 138, 40, 0.09, 0.7),
-         CAT_D)
-    # body on its back, belly up
-    ellipse(cv, 612, 622, 248, 146, CAT, rot=-0.06)
-    ellipse(cv, 600, 648, 176, 104, CREAM, rot=-0.06)      # belly
-    ellipse(cv, 560, 610, 120, 62, (255, 240, 214), 170, rot=-0.06)
-    # body stripes along the flanks
-    for x, y, a in ((452, 560, 0.5), (500, 532, 0.35), (700, 528, -0.3),
-                    (752, 556, -0.5), (430, 640, 0.9), (776, 648, -0.9)):
-        line(cv, x, y, x + 34 * math.sin(a), y + 40 * math.cos(a),
-             13, CAT_DD, 200)
-    # hind paws kicked up in the air, toe beans showing
-    for cx, cy, rot in ((452, 452, -0.35), (548, 428, 0.15)):
-        ellipse(cv, cx, cy + 66, 34, 78, CAT, rot=rot)      # leg
-        ellipse(cv, cx, cy, 46, 40, CAT, rot=rot)           # paw
-        ellipse(cv, cx, cy + 8, 20, 15, PINK, rot=rot)      # main pad
-        for dx, dy in ((-26, -18), (0, -26), (26, -18)):
-            circle(cv, cx + dx, cy + dy, 9, PINK)
-    # front paws curled against the chest
-    for cx, cy in ((716, 566), (668, 600)):
-        ellipse(cv, cx, cy, 40, 30, CAT, rot=0.5)
-        ellipse(cv, cx - 6, cy - 4, 24, 17, CREAM, rot=0.5)
-        for dx in (-14, 0, 14):
-            line(cv, cx + dx, cy - 16, cx + dx, cy - 4, 5, CAT_DD, 170)
-    # head: big, serene, sunk into the pillow
-    for sx in (-1, 1):                                       # ears
-        ex = 806 + sx * 96
-        poly(cv, [(ex - 44, 452), (ex + sx * 30, 356), (ex + 52, 470)],
-             CAT_D)
-        poly(cv, [(ex - 24, 450), (ex + sx * 22, 386), (ex + 34, 462)],
-             PINK)
-    ellipse(cv, 806, 548, 148, 136, CAT)
-    ellipse(cv, 806, 592, 96, 74, CREAM)                     # muzzle
-    for dx in (-52, 0, 52):                                  # forehead
-        line(cv, 806 + dx, 430, 806 + dx * 1.15, 478, 13, CAT_DD, 210)
-    for sx in (-1, 1):                                       # cheeks
-        for dy in (0, 26):
-            line(cv, 806 + sx * 118, 548 + dy, 806 + sx * 142,
-                 560 + dy, 11, CAT_DD, 190)
-        # blissfully closed eye: a deep contented arc
-        ring(cv, 806 + sx * 58, 528, 30, 11, INK,
-             a0=math.radians(15), a1=math.radians(165))
-        circle(cv, 806 + sx * 92, 588, 24, PINK, 110)        # blush
-        # whiskers, drooping with sleep
-        for dy, bend in ((-8, -16), (10, 4), (28, 26)):
-            bezier(cv, (806 + sx * 66, 580 + dy),
-                   (806 + sx * 118, 572 + dy),
-                   (806 + sx * 152, 584 + dy + bend),
-                   (806 + sx * 178, 600 + dy + bend * 1.6),
-                   6, (255, 250, 240), 220)
-    poly(cv, [(788, 566), (824, 566), (806, 588)], PINK)     # nose
-    # small open smile with tongue lolling out
-    ellipse(cv, 806, 612, 34, 24, (146, 58, 66))
-    ellipse(cv, 818, 634, 20, 26, PINK, rot=0.25)
-    line(cv, 818, 618, 822, 648, 5, (214, 96, 110), 200)
-    ring(cv, 772, 596, 22, 8, INK,
-         a0=math.radians(20), a1=math.radians(140))
-    ring(cv, 840, 596, 22, 8, INK,
-         a0=math.radians(40), a1=math.radians(160))
-    # sleep bubbles drifting up from the nose
-    for cx, cy, r, a in ((748, 500, 13, 190), (716, 448, 19, 170),
-                         (672, 384, 27, 150), (618, 306, 37, 125)):
-        circle(cv, cx, cy, r, BUBBLE, a)
-        circle(cv, cx - r * 0.35, cy - r * 0.35, r * 0.32,
-               (255, 255, 255), 220)
-
-
-
-def draw_clock(cv):
-    cx, cy, r = 262, 478, 140
-    # braced legs, whole body thrown into the push
-    line(cv, cx - 52, cy + 118, cx - 118, cy + 262, 30, CLOCK_D)
-    line(cv, cx + 58, cy + 116, cx + 122, cy + 248, 30, CLOCK_D)
-    ellipse(cv, cx - 132, cy + 270, 44, 20, INK)             # shoes
-    ellipse(cv, cx + 140, cy + 256, 44, 20, INK)
-    # twin bells, shaking hard
-    for sx in (-1, 1):
-        bx, by = cx + sx * 104, cy - 138
-        ellipse(cv, bx, by, 66, 50, BRASS_D, rot=sx * 0.55)
-        ellipse(cv, bx - sx * 6, by - 8, 58, 42, BRASS, rot=sx * 0.55)
-        ellipse(cv, bx - sx * 22, by - 24, 26, 14, (255, 232, 170),
-                 200, rot=sx * 0.55)
-        line(cv, cx + sx * 62, cy - 104, bx, by + 18, 16, STEEL_D)
-        for k in range(3):                                   # shake arcs
-            ring(cv, bx, by, 84 + k * 26, 8, BOLT, 235 - k * 60,
-                 a0=math.radians(200 if sx < 0 else -80),
-                 a1=math.radians(300 if sx < 0 else 20))
-    # hammer between the bells, mid-swing
-    line(cv, cx, cy - 128, cx + 34, cy - 196, 14, STEEL_D)
-    circle(cv, cx + 40, cy - 202, 22, STEEL)
-    circle(cv, cx, cy - 128, 15, STEEL_D)
-    # body and face
-    circle(cv, cx, cy, r + 10, CLOCK_D)
-    circle(cv, cx, cy, r, CLOCK_RED)
-    circle(cv, cx, cy, r - 26, FACE)
-    ellipse(cv, cx - 52, cy - 66, 62, 34, (255, 255, 255), 120,
-            rot=-0.5)
-    for i in range(12):                                      # tick marks
-        t = 2 * math.pi * i / 12
-        big = i % 3 == 0
-        line(cv, cx + (r - 48) * math.sin(t), cy - (r - 48) * math.cos(t),
-             cx + (r - (34 if big else 40)) * math.sin(t),
-             cy - (r - (34 if big else 40)) * math.cos(t),
-             10 if big else 6, INK, 220)
-    # hands: short, tucked between the eyes at wake-up time
-    line(cv, cx, cy - 6, cx - 4, cy - 58, 13, INK)
-    line(cv, cx, cy - 6, cx + 40, cy - 34, 10, CLOCK_D)
-    circle(cv, cx, cy - 6, 10, INK)
-    # screaming face: squeezed-shut eyes, angled brows, open mouth
-    for sx in (-1, 1):
-        ex = cx + sx * 46
-        line(cv, ex - sx * 24, cy - 44, ex + sx * 20, cy - 26, 11, INK)
-        line(cv, ex - sx * 24, cy - 8, ex + sx * 20, cy - 26, 11, INK)
-        line(cv, ex - sx * 28, cy - 74, ex + sx * 24, cy - 54, 13, INK)
-        circle(cv, cx + sx * 78, cy + 26, 20, PINK, 130)
-    ellipse(cv, cx, cy + 52, 36, 44, (146, 58, 66))          # open mouth
-    ellipse(cv, cx, cy + 76, 24, 18, PINK)
-    poly(cv, [(cx - 30, cy + 16), (cx + 30, cy + 16), (cx + 24, cy + 34),
-              (cx - 24, cy + 34)], (255, 255, 255))          # teeth
-    # sweat flying off
-    for x, y, s in ((cx - 168, cy - 60, 1.0), (cx - 196, cy + 30, 0.8),
-                    (cx + 170, cy - 96, 0.9), (cx - 140, cy - 150, 0.7)):
-        poly(cv, [(x, y - 26 * s), (x + 15 * s, y + 12 * s),
-                  (x - 15 * s, y + 12 * s)], SWEAT)
-        circle(cv, x, y + 12 * s, 15 * s, SWEAT)
-        circle(cv, x - 5 * s, y + 6 * s, 5 * s, (255, 255, 255), 220)
-
-
-def draw_paddles(cv):
-    # defibrillator box on the bed, heart badge, dials (no text)
-    poly(cv, rounded_rect_pts(66, 792, 196, 128, 26), STEEL_D)
-    poly(cv, rounded_rect_pts(58, 782, 196, 128, 26), (226, 84, 84))
-    poly(cv, heart_pts(118, 838, 34), (255, 240, 230))
-    for i, col in enumerate((BOLT, (120, 220, 140), SWEAT)):
-        circle(cv, 182 + i * 34, 820, 12, col)
-    ring(cv, 214, 874, 24, 7, (255, 240, 230),
-         a0=math.radians(160), a1=math.radians(380))
-    line(cv, 214, 874, 230, 856, 7, (255, 240, 230))
-    # cables snaking from the box to the paddles
-    bezier(cv, (240, 830), (360, 880), (420, 760), (500, 664),
-           13, INK)
-    bezier(cv, (252, 862), (430, 920), (560, 830), (622, 742),
-           13, INK)
-    # the clock's arms, stretched to breaking point
-    bezier(cv, (372, 530), (450, 520), (500, 530), (540, 545),
-           30, CLOCK_D)
-    bezier(cv, (356, 606), (460, 664), (550, 668), (604, 656),
-           30, CLOCK_D)
-    # paddles pressed hard into the belly: flat plates, handles up
-    for px, py, rot in ((548, 630, 0.35), (652, 728, -0.15)):
-        cr, sr = math.cos(rot), math.sin(rot)
-
-        def rot_pt(dx, dy, px=px, py=py, cr=cr, sr=sr):
-            return (px + dx * cr - dy * sr, py + dx * sr + dy * cr)
-
-        plate = [rot_pt(dx, dy) for dx, dy in
-                 ((-58, -30), (58, -30), (66, 6), (44, 34),
-                  (-44, 34), (-66, 6))]
-        poly(cv, plate, STEEL_D)                             # plate rim
-        inner = [rot_pt(dx * 0.86, dy * 0.8) for dx, dy in
-                 ((-58, -30), (58, -30), (66, 6), (44, 34),
-                  (-44, 34), (-66, 6))]
-        poly(cv, inner, STEEL)                               # plate
-        hx, hy = rot_pt(-34, -78)
-        bx, by = rot_pt(-20, -26)
-        line(cv, bx, by, hx, hy, 32, INK)                    # handle
-        circle(cv, hx, hy, 31, (255, 250, 240))              # glove
-        for dx in (-16, 0, 16):
-            line(cv, hx + dx, hy - 23, hx + dx, hy - 7, 6, STEEL_D, 180)
-    # lightning crackling between the paddles and through the fur
-    for x, y, h, w, rot in ((592, 664, 150, 74, 0.5),
-                             (486, 560, 104, 54, -0.5),
-                             (700, 640, 110, 56, 0.9),
-                             (560, 760, 96, 50, -0.9),
-                             (760, 540, 84, 44, 0.4),
-                             (452, 700, 88, 46, 1.2)):
-        poly(cv, bolt_pts(x, y, h, w, rot), BOLT_D)
-        poly(cv, bolt_pts(x, y, h * 0.82, w * 0.66, rot), BOLT)
-    for x, y in ((520, 540), (660, 580), (730, 700), (500, 730),
-                  (612, 596), (690, 770)):
-        circle(cv, x, y, 7, BOLT, 240)
-        circle(cv, x, y, 3, (255, 250, 220), 255)
-
-
-def render():
-    rng = random.Random(20261218)
-    cv = Canvas(S)
-    draw_background(cv, rng)
-    draw_bed(cv)
-    draw_cat(cv)
-    draw_clock(cv)
-    draw_paddles(cv)
-    # (no vignette: the night gradient already frames the scene)
-    # box downsample SS x SS -> 1024
-    out = bytearray(W * W * 3)
-    px = cv.px
-    for y in range(W):
-        row = y * W * 3
-        base = y * SS * S * 3
-        for x in range(W):
-            i = base + x * SS * 3
-            r = g = b = 0
-            for dy in range(SS):
-                j = i + dy * S * 3
-                for dx in range(SS):
-                    k = j + dx * 3
-                    r += px[k]
-                    g += px[k + 1]
-                    b += px[k + 2]
-            o = row + x * 3
-            n = SS * SS
-            out[o] = r // n
-            out[o + 1] = g // n
-            out[o + 2] = b // n
-    return out
-
-
-def write_png(path, rgb):
+def write_png(path):
     raw = bytearray()
-    stride = W * 3
-    for y in range(W):
+    row_bytes = W * 3
+    for y in range(H):
         raw.append(0)
-        raw += rgb[y * stride:(y + 1) * stride]
+        raw.extend(buf[y * row_bytes:(y + 1) * row_bytes])
+    compressed = zlib.compress(bytes(raw), 9)
 
     def chunk(tag, data):
-        body = tag + data
-        return (struct.pack(">I", len(data)) + body
-                + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
+        c = struct.pack(">I", len(data)) + tag + data
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return c + struct.pack(">I", crc)
 
+    ihdr = struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)
     png = (b"\x89PNG\r\n\x1a\n"
-           + chunk(b"IHDR", struct.pack(">IIBBBBB", W, W, 8, 2, 0, 0, 0))
-           + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+           + chunk(b"IHDR", ihdr)
+           + chunk(b"IDAT", compressed)
            + chunk(b"IEND", b""))
-    with open(path, "wb") as fh:
-        fh.write(png)
-    return len(png)
+    with open(path, "wb") as f:
+        f.write(png)
+
+
+def draw_scene():
+    # ---- Background: cream wall, floor, baseboard, rug ----
+    fill_rect(0, 0, W - 1, 736, CREAM_WALL)
+    fill_rect(0, 737, W - 1, H - 1, FLOOR)
+    for i, y in enumerate((800, 875, 950)):
+        thick_line(0, y, W, y - 18, 5, FLOOR_DARK)
+    fill_rect(0, 718, W - 1, 742, (250, 242, 220))
+    fill_rect(0, 740, W - 1, 748, DARK)
+    # soft wall circles for warmth (very subtle, flat)
+    fill_circle(880, 150, 120, (250, 240, 214))
+    fill_circle(90, 110, 80, (250, 240, 214))
+    # rug
+    fill_ellipse(640, 838, 340, 102, DARK)
+    fill_ellipse(640, 830, 330, 95, RUG)
+    fill_ellipse(640, 830, 268, 70, RUG_IN)
+    fill_ellipse(640, 830, 195, 46, RUG)
+
+    # ---- Fan stand (behind clock) ----
+    thick_line(300, 580, 205, 838, 24, DARK)
+    thick_line(300, 580, 300, 852, 24, DARK)
+    thick_line(300, 580, 405, 838, 24, DARK)
+    thick_line(300, 580, 205, 838, 13, TEAL)
+    thick_line(300, 580, 300, 852, 13, TEAL)
+    thick_line(300, 580, 405, 838, 13, TEAL)
+    fill_ellipse(198, 842, 34, 13, DARK)
+    fill_ellipse(300, 856, 36, 13, DARK)
+    fill_ellipse(412, 842, 34, 13, DARK)
+    thick_line(300, 770, 300, 545, 34, DARK)
+    thick_line(300, 770, 300, 545, 22, TEAL)
+    fill_circle(300, 620, 24, DARK)
+    fill_circle(300, 620, 16, GOLD)
+
+    # ---- Giant fan head ----
+    fx, fy = 310, 400
+    # motion arcs around ring (left / top-left)
+    arc(fx, fy, 248, math.pi * 0.72, math.pi * 1.28, 13, TEAL_LIGHT)
+    arc(fx, fy, 272, math.pi * 0.82, math.pi * 1.18, 10, GREY)
+    arc(fx, fy, 248, math.pi * 1.55, math.pi * 1.85, 11, TEAL_LIGHT)
+    # outer ring + inner disc
+    fill_circle(fx, fy, 228, DARK)
+    fill_circle(fx, fy, 215, TEAL)
+    fill_circle(fx, fy, 189, PALE)
+    # 3 big blades
+    for k in range(3):
+        ang = -math.pi / 2 + k * math.tau / 3 + 0.35
+        bx = fx + 98 * math.cos(ang)
+        by = fy + 98 * math.sin(ang)
+        rotated_ellipse(bx, by, 118, 64, ang + 0.65, DARK)
+        rotated_ellipse(bx, by, 108, 55, ang + 0.65, TEAL_LIGHT)
+        rotated_ellipse(bx - 18 * math.cos(ang), by - 18 * math.sin(ang),
+                        72, 34, ang + 0.65, (140, 210, 215))
+    # grille: concentric rings + spokes
+    for r in (70, 120, 170):
+        ring(fx, fy, r, 5, GREY)
+    for k in range(8):
+        a = k * math.tau / 8 + 0.2
+        thick_line(fx + 44 * math.cos(a), fy + 44 * math.sin(a),
+                   fx + 186 * math.cos(a), fy + 186 * math.sin(a), 5, GREY)
+    ring(fx, fy, 189, 7, TEAL)
+    # hub
+    fill_circle(fx, fy, 50, DARK)
+    fill_circle(fx, fy, 42, RED_ORANGE)
+    fill_circle(fx - 13, fy - 14, 13, (255, 150, 105))
+
+    # ---- Wind streaks blasting right ----
+    wavy_line(470, 955, 300, 22, 210, 26, WIND, 0.4)
+    wavy_line(500, 975, 372, 26, 240, 32, WIND_WHITE, 2.1)
+    wavy_line(480, 920, 448, 20, 200, 24, WIND, 4.0)
+    wavy_line(515, 965, 520, 24, 230, 30, WIND_WHITE, 1.2)
+    wavy_line(470, 885, 592, 18, 190, 22, WIND, 3.3)
+    wavy_line(540, 800, 650, 14, 170, 18, WIND_WHITE, 5.1)
+    # thin echo streaks
+    wavy_line(520, 900, 335, 16, 220, 9, TEAL_LIGHT, 1.0)
+    wavy_line(540, 930, 485, 16, 220, 9, TEAL_LIGHT, 2.6)
+    # curling gust spirals where the blast hits the far wall
+    arc(948, 318, 30, math.pi * 0.9, math.pi * 2.5, 11, WIND)
+    arc(948, 318, 15, math.pi * 0.9, math.pi * 2.5, 9, WIND_WHITE)
+    arc(932, 538, 26, math.pi * 0.9, math.pi * 2.5, 10, WIND)
+
+    # flying papers / leaves
+    def paper(cx, cy, s, ang, color):
+        pts = []
+        for dx, dy in ((-1, -0.7), (1, -0.7), (1, 0.7), (-1, 0.7)):
+            rx = dx * s * math.cos(ang) - dy * s * math.sin(ang)
+            ry = dx * s * math.sin(ang) + dy * s * math.cos(ang)
+            pts.append((cx + rx, cy + ry))
+        big = [(cx + (x - cx) * 1.18, cy + (y - cy) * 1.18) for x, y in pts]
+        fill_polygon(big, DARK)
+        fill_polygon(pts, color)
+    paper(690, 330, 42, -0.35, PAPER)
+    paper(845, 470, 36, 0.45, WHITE)
+    paper(640, 545, 30, 0.9, LEAF)
+    paper(905, 600, 26, -0.7, LEAF)
+
+    # ---- Cushion under cat head ----
+    fill_ellipse(562, 792, 142, 46, DARK)
+    fill_ellipse(562, 784, 132, 40, TEAL_CUSHION)
+    fill_ellipse(562, 776, 104, 28, (80, 175, 180))
+
+    # ---- Cat body (curled, asleep) ----
+    # tail behind / around front later; body first
+    fill_ellipse(700, 768, 228, 128, DARK)
+    fill_ellipse(700, 760, 215, 120, ORANGE)
+    fill_ellipse(665, 725, 165, 82, ORANGE_LIGHT)
+    # back stripes (thick arcs)
+    for cx, r in ((610, 95), (675, 108), (745, 112), (812, 100)):
+        arc(cx, 800, r, math.pi * 1.18, math.pi * 1.62, 17, ORANGE_DARK)
+    # fur tufts swept right along the back
+    for tx, ty in ((560, 668), (640, 645), (725, 642), (805, 655), (868, 690)):
+        triangle((tx - 16, ty + 18), (tx + 6, ty - 14), (tx + 58, ty + 12), ORANGE)
+        triangle((tx - 8, ty + 16), (tx + 8, ty - 6), (tx + 46, ty + 12), ORANGE_DARK)
+    # blanket over rear half, corner flapping right
+    fill_ellipse(818, 752, 148, 112, DARK)
+    fill_ellipse(818, 745, 138, 104, RED)
+    fill_ellipse(795, 712, 105, 68, (222, 85, 80))
+    for bx in (745, 800, 855):
+        arc(bx, 800, 95, math.pi * 1.2, math.pi * 1.55, 12, RED_DARK)
+    # flapping corner
+    fill_polygon([(872, 668), (998, 602), (952, 706), (888, 726)], DARK)
+    fill_polygon([(878, 674), (982, 618), (942, 698), (890, 714)], RED)
+    fill_polygon([(900, 668), (982, 618), (930, 690)], (232, 100, 92))
+    # tail curving around the front, striped
+    arc(690, 790, 185, math.pi * 0.08, math.pi * 0.92, 46, DARK)
+    arc(690, 790, 185, math.pi * 0.08, math.pi * 0.92, 34, ORANGE)
+    for a in (0.25, 0.45, 0.65, 0.82):
+        tx = 690 + 185 * math.cos(math.pi * a)
+        ty = 790 + 185 * math.sin(math.pi * a)
+        thick_line(tx - 6, ty - 16, tx + 10, ty + 16, 13, ORANGE_DARK)
+    fill_ellipse(882, 842, 42, 28, CREAM)
+
+    # ---- Cat head ----
+    # ears: left up, right folded flat by wind
+    triangle((492, 650), (508, 548), (578, 618), DARK)
+    triangle((502, 642), (514, 566), (566, 618), ORANGE)
+    triangle((514, 628), (520, 584), (552, 616), PINK)
+    triangle((600, 612), (718, 588), (640, 668), DARK)
+    triangle((606, 620), (700, 600), (638, 658), ORANGE)
+    triangle((620, 626), (678, 612), (640, 648), PINK)
+    fill_circle(565, 700, 100, DARK)
+    fill_circle(565, 700, 92, ORANGE)
+    fill_ellipse(545, 735, 62, 48, ORANGE_LIGHT)
+    # forehead stripes
+    for sx in (528, 565, 602):
+        thick_line(sx, 620, sx + 14, 652, 11, ORANGE_DARK)
+    # cheek fur swept right
+    triangle((638, 700), (700, 688), (640, 732), ORANGE)
+    triangle((632, 740), (688, 742), (628, 766), ORANGE)
+    # blissful closed eye (happy arc), nose, tiny mouth
+    arc(532, 700, 30, math.pi * 1.08, math.pi * 1.92, 11, DARK)
+    arc(612, 694, 24, math.pi * 1.08, math.pi * 1.92, 10, DARK)
+    fill_ellipse(572, 728, 15, 10, PINK)
+    arc(560, 738, 16, math.pi * 0.1, math.pi * 0.75, 7, DARK)
+    arc(588, 738, 16, math.pi * 0.25, math.pi * 0.9, 7, DARK)
+    # blush
+    fill_ellipse(492, 728, 24, 13, (250, 170, 130))
+    fill_ellipse(642, 722, 22, 12, (250, 170, 130))
+    # whiskers swept back horizontally (to the right, with the wind)
+    for wy, tilt in ((716, -8), (732, 2), (748, 12)):
+        thick_line(592, wy, 712, wy + tilt, 6, WHITE)
+        thick_line(548, wy, 452, wy + tilt - 4, 6, WHITE)
+    # front paws tucked (cream)
+    fill_ellipse(540, 812, 62, 30, DARK)
+    fill_ellipse(540, 806, 54, 25, CREAM)
+    fill_ellipse(648, 820, 58, 28, DARK)
+    fill_ellipse(648, 814, 50, 23, CREAM)
+    for px in (522, 548, 630, 656):
+        thick_line(px, 792, px, 812, 6, ORANGE_DARK)
+    # sleep bubbles rising from head
+    for bx, by, br in ((492, 592, 17), (452, 532, 23), (404, 458, 31)):
+        fill_circle(bx, by, br, (215, 240, 250))
+        ring(bx, by, br - 2, 5, (160, 205, 225))
+        fill_circle(bx - br * 0.35, by - br * 0.35, br * 0.28, WHITE)
+
+    # ---- Alarm clock character, leaning right into the effort ----
+    # legs / feet (braced)
+    thick_line(185, 748, 158, 822, 30, DARK)
+    thick_line(185, 748, 158, 822, 19, RED_ORANGE)
+    thick_line(292, 752, 322, 818, 30, DARK)
+    thick_line(292, 752, 322, 818, 19, RED_ORANGE)
+    fill_ellipse(146, 832, 46, 20, DARK)
+    fill_ellipse(146, 826, 40, 16, GOLD)
+    fill_ellipse(336, 828, 46, 20, DARK)
+    fill_ellipse(336, 822, 40, 16, GOLD)
+    # arm stretched up gripping the fan stand
+    thick_line(318, 640, 306, 552, 34, DARK)
+    thick_line(318, 640, 306, 552, 22, RED_ORANGE)
+    fill_circle(305, 548, 27, DARK)
+    fill_circle(305, 548, 20, GOLD)
+    for gx in (290, 305, 320):
+        thick_line(gx, 532, gx, 562, 7, DARK)
+    # other arm pushing right, toward the cat
+    thick_line(332, 706, 428, 668, 34, DARK)
+    thick_line(332, 706, 428, 668, 22, RED_ORANGE)
+    fill_circle(438, 664, 28, DARK)
+    fill_circle(438, 664, 21, GOLD)
+    for fx2, fy2 in ((452, 646), (460, 664), (452, 682)):
+        thick_line(438, 664, fx2, fy2, 11, GOLD)
+    # bells + hammer (drawn before body rim overlaps their bases)
+    thick_line(168, 578, 138, 530, 16, DARK)
+    thick_line(302, 572, 338, 524, 16, DARK)
+    rotated_ellipse(132, 522, 62, 40, -0.55, DARK)
+    rotated_ellipse(132, 522, 54, 33, -0.55, GOLD)
+    rotated_ellipse(118, 510, 30, 16, -0.55, (255, 215, 110))
+    rotated_ellipse(346, 516, 62, 40, 0.55, DARK)
+    rotated_ellipse(346, 516, 54, 33, 0.55, GOLD)
+    rotated_ellipse(332, 504, 30, 16, 0.55, (255, 215, 110))
+    thick_line(235, 566, 252, 512, 14, DARK)
+    fill_circle(256, 504, 20, DARK)
+    fill_circle(256, 504, 14, RED_ORANGE)
+    # body: dark rim, cream face, leaning right (features shifted right)
+    fill_circle(235, 665, 112, DARK)
+    fill_circle(235, 665, 104, RED_ORANGE)
+    fill_circle(242, 665, 92, CLOCK_FACE)
+    # tick marks
+    for k in range(12):
+        a = k * math.tau / 12
+        r1 = 78 if k % 3 == 0 else 83
+        thick_line(242 + r1 * math.cos(a), 665 + r1 * math.sin(a),
+                   242 + 88 * math.cos(a), 665 + 88 * math.sin(a),
+                   7 if k % 3 == 0 else 5, DARK)
+    # hands pointing ~7:00 (minute up, hour down-left), behind face features
+    thick_line(242, 672, 242, 600, 10, DARK)
+    thick_line(242, 672, 205, 722, 13, DARK)
+    # wide panicked eyes, pupils looking right at the cat
+    fill_circle(205, 640, 30, DARK)
+    fill_circle(205, 640, 25, WHITE)
+    fill_circle(282, 636, 32, DARK)
+    fill_circle(282, 636, 27, WHITE)
+    fill_circle(218, 642, 12, BLACK)
+    fill_circle(297, 638, 13, BLACK)
+    fill_circle(222, 637, 4, WHITE)
+    fill_circle(301, 633, 4, WHITE)
+    # raised brows
+    arc(205, 618, 30, math.pi * 1.15, math.pi * 1.85, 10, DARK)
+    arc(282, 612, 32, math.pi * 1.15, math.pi * 1.85, 10, DARK)
+    # open shouting mouth
+    fill_ellipse(252, 722, 34, 42, DARK)
+    fill_ellipse(252, 728, 25, 33, (120, 30, 40))
+    fill_ellipse(252, 746, 17, 13, PINK)
+    fill_rect(232, 686, 272, 698, WHITE)
+    # sweat drops flying off
+    drop(118, 610, 17, SWEAT, 0.9)
+    drop(96, 682, 14, SWEAT, 0.4)
+    drop(368, 596, 15, SWEAT, 0.2)
+    drop(150, 470, 13, SWEAT, 1.1)
+    # effort / shout arcs toward the cat
+    arc(430, 700, 58, -0.65, 0.65, 10, RED_ORANGE)
+    arc(430, 700, 88, -0.55, 0.55, 9, GOLD)
 
 
 def main():
-    rgb = render()
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    os.makedirs(out_dir, exist_ok=True)
-    path = os.path.join(out_dir, "entry.png")
-    size = write_png(path, rgb)
-    print("wrote %s 1024x1024 %d bytes" % (path, size))
+    draw_scene()
+    try:
+        os.makedirs("/output", exist_ok=True)
+        write_png("/output/entry.png")
+    except OSError:
+        os.makedirs("./output", exist_ok=True)
+        write_png("./output/entry.png")
 
 
 if __name__ == "__main__":
